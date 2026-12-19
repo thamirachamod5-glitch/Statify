@@ -1,5 +1,5 @@
 """Statify Crystal: downloadable PDF, Excel and CSV statistical reports."""
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -118,7 +118,7 @@ def build_report(df, sections, title, plot_variables, methods, corr_x, corr_y,
         matrices, pairs, pair_data = build_correlations(numeric, methods, corr_x, corr_y)
     regression = build_regression(numeric, reg_x, reg_y) if "Regression Analysis" in sections else None
     hypothesis = build_hypothesis(numeric, hypo_var, reference, alpha) if "Hypothesis Testing" in sections else None
-    return dict(title=title, timestamp=datetime.now().strftime("%d %b %Y, %H:%M"), sections=sections,
+    return dict(title=title, timestamp=datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %Y, %H:%M") + " (UTC+05:30)", sections=sections,
                 overview=overview, columns=columns, desc=desc, numeric=numeric, raw=df,
                 plot_variables=plot_variables, correlations=matrices, pairs=pairs, pair_data=pair_data,
                 corr_x=corr_x, corr_y=corr_y, regression=regression, hypothesis=hypothesis)
@@ -369,7 +369,7 @@ def make_pdf(report, logo_path=LOGO_PATH):
     callout("Report sections: "+(", ".join(report["sections"]) or "Dataset overview only")+". Numeric analysis uses finite, valid observations; missing values are excluded for the relevant calculation.")
     if "Descriptive Statistics" in report["sections"]:
         section("Descriptive statistics","Location, spread, distribution and valid observations for every numeric variable.")
-        add_table("Measures of location and dispersion",report["desc"][["Variable","Count","Mean","Median","Std. deviation","Variance","Missing / invalid"]])
+        add_table("Measures of location and dispersion",report["desc"][["Variable","Count","Mean","Median","Std. deviation","Variance","Missing / invalid"]].rename(columns={"Std. deviation":"Std. dev."}))
         add_table("Range and quartiles",report["desc"][["Variable","Minimum","Q1","Q3","Maximum","Range","IQR"]])
         for var in report["plot_variables"]:
             if var not in report["numeric"]:continue

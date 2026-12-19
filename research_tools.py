@@ -1,4 +1,4 @@
-"""Statify Crystal v0.3 — free cleaning, advanced tests, charts and research reports."""
+"""Statify Crystal v1.0.1 — free cleaning, advanced tests, charts and research reports."""
 from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -163,12 +163,67 @@ def fmt(value):
 def numeric(df):
     return df.select_dtypes(include="number",exclude=["complex"]).replace([np.inf,-np.inf],np.nan)
 
+# Bound cardinality BEFORE building a dense contingency table.
+CHI_MAX_LEVELS = 20
+CHI_MAX_CELLS = 400
+
+
+def _chi_category_values(series):
+    if pd.api.types.is_numeric_dtype(series):
+        series = series.replace([np.inf, -np.inf], np.nan)
+    # Remove unused Categorical levels to avoid allocating them in crosstab.
+    return series.astype(object)
+
+
+def chi_square_candidates(df):
+    """Offer low-cardinality, repeated labels/codes, not unique identifiers."""
+    options = []
+    for c in df.columns:
+        if str(c).strip().lower() in {"id", "index", "observation", "row", "row #"}:
+            continue
+        values = _chi_category_values(df[c]).dropna()
+        levels = values.nunique()
+        if 2 <= levels <= CHI_MAX_LEVELS and levels < len(values):
+            options.append(c)
+    return options
+
+
+def bounded_contingency_table(df, x, y):
+    if x == y or x not in df.columns or y not in df.columns:
+        raise ValueError("Choose two different categorical variables.")
+    # Counting unique values is linear in rows, unlike allocating an A × B matrix.
+    a = _chi_category_values(df[x])
+    b = _chi_category_values(df[y])
+    paired = pd.DataFrame({"A": a.to_numpy(), "B": b.to_numpy()}).dropna()
+    nx, ny = paired["A"].nunique(), paired["B"].nunique()
+    if nx < 2 or ny < 2:
+        raise ValueError("Chi-square needs at least two observed categories in each variable among complete pairs.")
+    if nx > CHI_MAX_LEVELS or ny > CHI_MAX_LEVELS or nx * ny > CHI_MAX_CELLS:
+        raise ValueError(f"Chi-square blocked: {nx} × {ny} categories would create {nx * ny:,} cells. Choose genuine categorical variables (2–{CHI_MAX_LEVELS} levels per variable; maximum {CHI_MAX_CELLS} cells).")
+    if nx == len(paired) or ny == len(paired):
+        raise ValueError("A selected variable has a unique value for every complete observation. Choose category labels rather than IDs.")
+    tab = pd.crosstab(paired["A"], paired["B"])
+    tab.index.name = x
+    tab.columns.name = y
+    return tab
+
+
+def fmt_p(value):
+    # A returned zero may be a floating-point underflow, not a literal zero probability.
+    try:
+        if float(value) == 0.0:
+            return "Below numerical precision"
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return fmt(value)
+
+
 def shapiro_result(x):
     x=np.asarray(x,dtype=float)
     if len(x)<3 or len(x)>5000 or np.ptp(x)==0:
         return np.nan,"Not evaluated (requires 3–5,000 nonconstant values)."
     stat,p=stats.shapiro(x)
-    return float(p),f"W = {fmt(stat)}; p = {fmt(p)}. A nonsignificant result does not establish normality."
+    return float(p),f"W = {fmt(stat)}; p = {fmt_p(p)}. A nonsignificant result does not establish normality."
 
 def multiple_ols(df,response,predictors,alpha=.05):
     if not predictors or response in predictors or len(set(predictors))!=len(predictors):
@@ -208,12 +263,12 @@ def multiple_ols(df,response,predictors,alpha=.05):
     return {"metrics":metrics,"coefficients":coefficients,"anova":anova,"fitted":fitted,"residuals":res,"observed":y,"normality":normtext,"variance_p":variance_p,"condition":np.linalg.cond(a),"n":n}
 
 def result_table(stat_name,value,p,n,alpha,more=None):
-    info={"Statistic":stat_name,"Value":value,"p-value":p,"Valid observations":n,"Alpha":alpha,"Decision":"Reject H₀" if p<alpha else "Fail to reject H₀"}
+    info={"Statistic":stat_name,"Value":value,"p-value":fmt_p(p),"Valid observations":n,"Alpha":alpha,"Decision":"Reject H₀" if p<alpha else "Fail to reject H₀"}
     if more:info.update(more)
     return pd.DataFrame({"Measure":list(info),"Result":[fmt(v) if isinstance(v,(float,np.floating)) else v for v in info.values()]})
 
 def test_result(kind,df,alpha,x,y=None,group=None,groups=None,reference=0.):
-    num=numeric(df);diagnostics=[];details=[];extra={}
+    num=None if kind=="Chi-square independence" else numeric(df);diagnostics=[];details=[];extra={}
     if kind=="One-sample t-test":
         v=num[x].dropna().to_numpy(dtype=float)
         if len(v)<2 or np.ptp(v)==0:raise ValueError("Need at least two nonconstant valid values.")
@@ -251,15 +306,14 @@ def test_result(kind,df,alpha,x,y=None,group=None,groups=None,reference=0.):
             conclusion="The two population means differ" if z.pvalue<alpha else "There is insufficient evidence that the two population means differ"
         else:
             z=stats.f_oneway(*arrays);name="F";h0=f"All selected population group means of {x} are equal."
-            lev=stats.levene(*arrays,center="median");diagnostics.append(("Equal variance check (Brown–Forsythe)",f"p = {fmt(lev.pvalue)}; small p suggests unequal variances. Classical ANOVA inference needs similar variances."))
+            lev=stats.levene(*arrays,center="median");diagnostics.append(("Equal variance check (Brown–Forsythe)",f"p = {fmt_p(lev.pvalue)}; small p suggests unequal variances. Classical ANOVA inference needs similar variances."))
             overall=np.concatenate(arrays).mean();between=sum(len(a)*(a.mean()-overall)**2 for a in arrays);total=sum(np.sum((a-overall)**2) for a in arrays)
             details += [["Between-group df",len(arrays)-1],["Within-group df",n-len(arrays)],["Eta squared",between/total if total else np.nan]]
             within=max(0.,total-between); dfb=len(arrays)-1;dfw=n-len(arrays)
             extra["anova"]=pd.DataFrame({"Source":["Between groups","Within groups","Total"],"DF":[dfb,dfw,n-1],"SS":[between,within,total],"MS":[between/dfb,within/dfw,np.nan],"F":[z.statistic,np.nan,np.nan],"p-value":[z.pvalue,np.nan,np.nan]})
             conclusion="At least one population group mean differs; justified post-hoc comparisons are needed" if z.pvalue<alpha else "There is insufficient evidence that the population group means differ"
     elif kind=="Chi-square independence":
-        tab=pd.crosstab(df[x],df[y])
-        if min(tab.shape)<2 or tab.size>400:raise ValueError("Choose two categorical variables with at least two observed categories each and no more than 400 cells.")
+        tab=bounded_contingency_table(df,x,y)
         v,p,dof,expected=stats.chi2_contingency(tab,correction=False)
         name="χ²";n=int(tab.to_numpy().sum());h0=f"{x} and {y} are independent."
         z=type("Result",(),{"statistic":v,"pvalue":p})()
@@ -290,7 +344,7 @@ def test_result(kind,df,alpha,x,y=None,group=None,groups=None,reference=0.):
     else:raise ValueError("Unknown statistical test.")
     if not np.isfinite(z.statistic) or not np.isfinite(z.pvalue):raise ValueError("Test could not be estimated reliably.")
     diagnostics.append(("Study design","Verify independent observations (or independent pairs for paired tests); this cannot be inferred from the spreadsheet."))
-    text=f"{conclusion} at the {alpha*100:g}% significance level ({name} = {fmt(z.statistic)}, p = {fmt(z.pvalue)}), conditional on the study design and test assumptions. Statistical significance is not practical importance or causality."
+    text=f"{conclusion} at the {alpha*100:g}% significance level ({name} = {fmt(z.statistic)}, p = {fmt_p(z.pvalue)}), conditional on the study design and test assumptions. Statistical significance is not practical importance or causality."
     if kind=="Chi-square independence" and low>0:text+=" The expected-frequency diagnostic needs review before relying on the asymptotic p-value."
     if kind=="One-way ANOVA" and lev.pvalue<alpha:text+=" Equal-variance diagnostic raises concern; consider Welch ANOVA before relying on this result."
     return {"title":kind,"h0":h0,"table":result_table(name,z.statistic,z.pvalue,n,alpha),"details":pd.DataFrame(details,columns=["Measure","Result"]),"diagnostics":pd.DataFrame(diagnostics,columns=["Check","Finding"]),"conclusion":text,"p":float(z.pvalue),**extra}
@@ -392,13 +446,17 @@ def show_visualization(df):
 
 def select_inputs(df,method,prefix):
     import streamlit as st
-    nums=list(numeric(df).columns);cols=list(df.columns);params={}
+    cols=list(df.columns);params={}
+    nums=[] if method=="Chi-square independence" else list(numeric(df).columns)
     if method=="Chi-square independence":
-        if len(cols)<2:st.warning("Need two categorical variables.");return None
-        x=st.selectbox("Categorical variable A",cols,key=prefix+"x")
-        y=st.selectbox("Categorical variable B",[c for c in cols if c!=x],key=prefix+"y")
+        choices=chi_square_candidates(df)
+        st.caption(f"Choose genuine category labels or categorical codes (2–{CHI_MAX_LEVELS} observed levels per variable). High-cardinality and unique-ID columns are excluded; the table is limited to {CHI_MAX_CELLS} cells.")
+        if len(choices)<2:
+            st.warning("Need two suitable categorical variables. Use Data Studio to load categorical data, or create scientifically justified categories before analysis.")
+            return None
+        x=st.selectbox("Categorical variable A",choices,key=prefix+"chi_x")
+        y=st.selectbox("Categorical variable B",[c for c in choices if c!=x],key=prefix+"chi_y")
         params.update(x=x,y=y)
-        st.caption("Select genuine category labels, not continuous measurements or unique identifiers.")
     elif not nums:st.warning("No numeric variables are available.");return None
     elif method=="Multiple linear regression":
         if len(nums)<2:st.warning("Need at least two numeric variables.");return None
@@ -436,8 +494,8 @@ def regression_result(df,params,alpha):
         words.append(f"For a one-unit increase in {row.Term}, holding the other predictors fixed, the estimated mean response {direction}"+(f" by {fmt(abs(row.Estimate))}." if row.Estimate!=0 else "."))
     conclusion=f"The model accounts for {metric['R²']*100:.2f}% of observed response variation. "
     conclusion+=("At least one slope differs from zero" if p<alpha else "There is insufficient evidence that any slope differs from zero")+f" at alpha = {alpha:g}, conditional on model assumptions. "+" ".join(words)+" Association is not causation."
-    diagnostics=pd.DataFrame([["Residual normality",m["normality"]],["Residual variance (Koenker LM)",f"Approximate p = {fmt(m['variance_p'])}; small p suggests unequal variance. Review plots; nonsignificance does not prove constant variance."],["Predictor collinearity",f"VIF values are in the coefficient table; larger values indicate inflated coefficient variance. Standardized design condition number = {fmt(m['condition'])}."],["Residual plots","Review linearity, constant variance and influential observations; study design determines independence."]],columns=["Check","Finding"])
-    return {"title":"Multiple linear regression","h0":"All population slopes are zero.","table":pd.DataFrame({"Measure":["Response","Predictors","Significance level","Confidence level"]+list(metric),"Result":[str(params["response"]),", ".join(map(str,params["predictors"])),fmt(alpha),f"{(1-alpha)*100:g}%"]+[fmt(v) for v in metric.values()]}),"details":m["coefficients"],"anova":m["anova"],"diagnostics":diagnostics,"conclusion":conclusion,"model":m}
+    diagnostics=pd.DataFrame([["Residual normality",m["normality"]],["Residual variance (Koenker LM)",f"Approximate p = {fmt_p(m['variance_p'])}; small p suggests unequal variance. Review plots; nonsignificance does not prove constant variance."],["Predictor collinearity",f"VIF values are in the coefficient table; larger values indicate inflated coefficient variance. Standardized design condition number = {fmt(m['condition'])}."],["Residual plots","Review linearity, constant variance and influential observations; study design determines independence."]],columns=["Check","Finding"])
+    return {"title":"Multiple linear regression","h0":"All population slopes are zero.","table":pd.DataFrame({"Measure":["Response","Predictors","Significance level","Confidence level"]+list(metric),"Result":[str(params["response"]),", ".join(map(str,params["predictors"])),fmt(alpha),f"{(1-alpha)*100:g}%"]+[fmt_p(v) if "p-value" in k.lower() else fmt(v) for k,v in metric.items()]}),"details":m["coefficients"],"anova":m["anova"],"diagnostics":diagnostics,"conclusion":conclusion,"model":m}
 
 def show_result(result):
     import streamlit as st
