@@ -1,0 +1,33 @@
+# Local Python environment and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+
+# Secrets and credentials
+.streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+service-account*.json
+
+# Private datasets, generated reports, local databases and backups
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.db
+*.sqlite
+*.sqlite3
+*_backup.py
+*.bak
+.DS_Store
+Thumbs.db
+
+# Keep assets/logo.png and .streamlit/config.toml tracked.
