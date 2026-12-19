@@ -38,7 +38,7 @@ st.set_page_config(page_title="Statify",page_icon=statify_favicon(),layout="wide
 apply_styles()
 if "dataset" not in st.session_state:st.session_state.dataset=None
 if "page" not in st.session_state:st.session_state.page="Overview"
-if "statify_dark" not in st.session_state:st.session_state.statify_dark=False
+if "statify_dark" not in st.session_state:st.session_state.statify_dark=True
 
 # Preserve the existing Crystal styles, then add responsive navigation / optional dark palette.
 st.markdown("""
