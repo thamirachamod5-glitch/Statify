@@ -28,13 +28,26 @@ def show_hypothesis_testing(df):
 
     data = numeric[variable].dropna()
 
-    # No default reference: a default equal to the sample mean always yields p ≈ 1.
-    reference_mean = st.number_input(
+    # A reference mean must come from the research question, not the sample.
+    st.caption("Choose a measured variable rather than an observation ID. "
+               "Enter a numeric reference mean from your research question (e.g., 80).")
+    reference_text = st.text_input(
         "Hypothesized population mean",
-        value=None,
-        placeholder="Enter the reference mean",
-        help="Enter the reference value from your research question before inspecting results."
+        value="",
+        placeholder="e.g. 80 or 64.6",
+        help="Enter a finite number using a decimal point. Press Enter to confirm.",
+        key="statify_one_sample_reference"
     )
+    reference_mean = None
+    invalid_reference = False
+    if reference_text.strip():
+        try:
+            value = float(reference_text.strip())
+            if not np.isfinite(value):
+                raise ValueError("Non-finite reference")
+            reference_mean = value
+        except (ValueError, OverflowError):
+            invalid_reference = True
 
     alpha = st.selectbox(
         "Significance level",
@@ -44,15 +57,17 @@ def show_hypothesis_testing(df):
 
     numeric_notice(df)
 
-    if len(data) < 2:
+    sufficient_data = len(data) >= 2
+    if not sufficient_data:
         st.warning("At least two valid observations are required.")
-        return
+    if invalid_reference:
+        st.error("Enter a valid finite number, for example 80 or 64.6. "
+                 "Letters such as e alone are not a valid mean.")
+    elif reference_mean is None:
+        st.info("Enter your hypothesized population mean and press Enter.")
 
-    if reference_mean is None:
-        st.info("Enter the hypothesized population mean to run the test.")
-        return
-
-    if st.button("Run t-test", type="primary"):
+    if st.button("Run t-test", type="primary",
+                 disabled=not sufficient_data or reference_mean is None):
 
         statistic, p_value = ttest_1samp(
             data,

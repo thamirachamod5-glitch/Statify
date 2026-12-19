@@ -139,6 +139,27 @@ html body [data-testid="stExpander"] details,html body [data-testid="stExpander"
   background:#203f45!important;border-color:#65898b!important;color:#eefbf5!important;
 }
 html body [data-testid="stExpander"] summary *,html body .katex {color:#eefbf5!important;}
+/* Explicitly pair native text field surfaces and foreground colors.
+   Keep the mint input appearance, including placeholders, in dark mode. */
+html body .stApp :is([data-testid="stTextArea"], .stTextArea, [data-testid="stTextInput"], .stTextInput, [data-testid="stNumberInput"], .stNumberInput) :is([data-baseweb="textarea"], [data-baseweb="input"], [data-baseweb="base-input"], textarea, input) {
+  background:#e0f1eb!important;color:#14352f!important;
+  -webkit-text-fill-color:#14352f!important;caret-color:#14352f!important;
+}
+html body .stApp :is([data-testid="stTextArea"], .stTextArea, [data-testid="stTextInput"], .stTextInput, [data-testid="stNumberInput"], .stNumberInput) :is(textarea,input)::placeholder {
+  color:#496560!important;-webkit-text-fill-color:#496560!important;opacity:1!important;
+}
+html body .stApp :is([data-testid="stTextArea"], .stTextArea, [data-testid="stTextInput"], .stTextInput, [data-testid="stNumberInput"], .stNumberInput) :is(textarea,input):disabled {
+  opacity:.75!important;
+}
+/* st.text uses preformatted plain text, not Markdown. */
+html body .stApp :is([data-testid="stText"], .stText),
+html body .stApp :is([data-testid="stText"], .stText) :is(div,pre,code,span,p) {
+  color:#edf9f6!important;-webkit-text-fill-color:#edf9f6!important;
+  background:transparent!important;opacity:1!important;
+}
+html body .stApp :is([data-testid="stText"], .stText) :is(pre,code) {
+  white-space:pre-wrap!important;overflow-wrap:anywhere!important;
+}
 /* Keep native chart and dataframe canvases untouched; their own themes remain readable. */
 </style>
 """,unsafe_allow_html=True)
