@@ -3,7 +3,7 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 from pathlib import Path
-import csv, io, time
+import csv, io, time, hashlib
 import streamlit.components.v1 as components
 from styles import apply_styles
 from descriptive import show_descriptive
@@ -153,8 +153,9 @@ def sniff_separator(text):
     except csv.Error:
         return ","
 
-def read_csv_upload(uploaded,header="infer",nrows=None,separator=None):
+def read_csv_upload(uploaded,header="infer",nrows=None,separator=None,decimal_mark="."):
     """Read an uploaded CSV with encoding fallback (UTF-8, then Windows cp1252, then Latin-1)."""
+    if decimal_mark not in (".",","):raise ValueError("Choose a valid decimal separator.")
     uploaded.seek(0)
     raw=uploaded.read()
     text,encoding=None,None
@@ -164,8 +165,18 @@ def read_csv_upload(uploaded,header="infer",nrows=None,separator=None):
         except UnicodeDecodeError:
             continue
     sep=separator or sniff_separator(text)
-    frame=pd.read_csv(io.StringIO(text),header=header,sep=sep,nrows=nrows)
+    frame=pd.read_csv(io.StringIO(text),header=header,sep=sep,decimal=decimal_mark,nrows=nrows)
     return frame,encoding,sep
+
+# Reset file-specific controls only when the selected file changes.
+UPLOAD_CONTROL_KEYS=("statify_header_row","statify_csv_separator","statify_csv_decimal","statify_excel_sheet")
+
+def sync_upload_controls(state, uploaded):
+    identity=None if uploaded is None else (uploaded.name,uploaded.size,hashlib.sha256(uploaded.getbuffer()).hexdigest())
+    if state.get("statify_upload_identity")!=identity:
+        for key in UPLOAD_CONTROL_KEYS:state.pop(key,None)
+        state["statify_upload_identity"]=identity
+    return identity
 
 # Collapses the sidebar after a page is chosen on narrow screens so results are not covered.
 COLLAPSE_SIDEBAR_JS="""<script>
@@ -293,22 +304,28 @@ elif page=="Data Studio":
         st.session_state["statify_uploader_revision"]=st.session_state.get("statify_uploader_revision",0)+1
         st.rerun()
     uploaded=st.file_uploader("Upload your dataset",type=["csv","xlsx"],key=f"data_upload_{st.session_state.get('statify_uploader_revision',0)}")
+    sync_upload_controls(st.session_state,uploaded)
     if uploaded is not None:
-        header=st.number_input("Column header row",min_value=1,max_value=100,value=1,step=1,help="Choose 2 if the first row is a dataset title.")
+        header=st.number_input("Column header row",min_value=1,max_value=100,value=1,step=1,key="statify_header_row",help="Choose 2 if the first row is a dataset title. Resets to 1 for a different file.")
+        if header>1:st.caption(f"Rows 1–{int(header)-1} will be skipped. Verify the header in the preview before loading.")
         try:
             excel=uploaded.name.lower().endswith(".xlsx")
             sheet=None
             if excel:
                 uploaded.seek(0)
                 with pd.ExcelFile(uploaded) as book: sheets=book.sheet_names
-                sheet=st.selectbox("Excel worksheet",sheets)
+                sheet=st.selectbox("Excel worksheet",sheets,key="statify_excel_sheet")
             if not excel:
-                sep_choice=st.selectbox("Field separator",list(SEPARATORS),help="Auto-detect works for most files. Choose Semicolon for files exported from European-locale spreadsheets.")
+                sep_choice=st.selectbox("Field separator",list(SEPARATORS),key="statify_csv_separator",help="Auto-detect works for most files. Choose Semicolon for files exported from European-locale spreadsheets.")
+                decimal_choice=st.selectbox("Decimal separator",["Point (.) — 64.6","Comma (,) — 64,6"],key="statify_csv_decimal",help="Choose the decimal mark used in the source file. Thousands separators are never stripped during CSV import.")
+                decimal_mark="," if decimal_choice.startswith("Comma") else "."
+                st.caption("Confirm the source decimal format. Grouped numbers such as 1,200 or 1.234,56 may need an explicit conversion in Data Cleaning.")
+            else:decimal_mark="."
             separator=SEPARATORS[sep_choice] if not excel else None
             with st.expander("Inspect first 6 rows before choosing header"):
                 try:
                     uploaded.seek(0)
-                    raw=pd.read_excel(uploaded,sheet_name=sheet,header=None,nrows=6) if excel else read_csv_upload(uploaded,header=None,nrows=6,separator=separator)[0]
+                    raw=pd.read_excel(uploaded,sheet_name=sheet,header=None,nrows=6) if excel else read_csv_upload(uploaded,header=None,nrows=6,separator=separator,decimal_mark=decimal_mark)[0]
                     st.dataframe(raw.astype(str),use_container_width=True)
                 except Exception:
                     st.caption("Raw preview could not be parsed. Choose the header row and try loading the file directly.")
@@ -317,10 +334,10 @@ elif page=="Data Studio":
                 if excel:
                     new=pd.read_excel(uploaded,sheet_name=sheet,header=int(header)-1)
                 else:
-                    new,encoding_used,separator_used=read_csv_upload(uploaded,header=int(header)-1,separator=separator)
+                    new,encoding_used,separator_used=read_csv_upload(uploaded,header=int(header)-1,separator=separator,decimal_mark=decimal_mark)
                 if new.empty:st.warning("No data rows found. Check the sheet and header row.")
                 else:set_data(new);st.success("Dataset loaded successfully.");df=st.session_state.dataset
-                if not excel:st.caption(f"Read as {encoding_used} text.")
+                if not excel:st.caption(f"Read as {encoding_used} text; decimal mark: {decimal_mark}.")
         except Exception as e:st.error(f"Unable to load dataset: {e}")
     example=st.selectbox("Sample dataset",samples,key="studio_sample")
     if st.button("Try Sample Dataset"):

@@ -1,6 +1,7 @@
 """Statify Crystal v1.0.1 — free cleaning, advanced tests, charts and research reports."""
 from io import BytesIO
 from pathlib import Path
+import re
 from xml.sax.saxutils import escape
 import numpy as np
 import pandas as pd
@@ -24,7 +25,46 @@ def quality(df):
         rows.append([str(col), str(s.dtype), int(s.isna().sum()), inf, int(s.nunique()), out])
     return pd.DataFrame(rows,columns=["Variable","Type","Missing","Infinite","Unique values","IQR flags"])
 
-def clean_preview(df, numeric_cols, strip_commas, blank_to_missing, inf_to_missing, missing_cols, missing_action, drop_duplicates):
+NUMBER_FORMATS={
+    "Decimal point (.) • no grouping": (".",False),
+    "Decimal comma (,) • no grouping": (",",False),
+    "Decimal point (.) • comma thousands (1,200 = 1200)": (".",True),
+    "Decimal comma (,) • dot thousands (1.234,56 = 1234.56)": (",",True),
+}
+
+def numeric_pattern(decimal_mark, grouping=False):
+    if decimal_mark not in (".",","):
+        raise ValueError("Choose a valid decimal mark.")
+    decimal=re.escape(decimal_mark)
+    thousands=re.escape("," if decimal_mark=="." else ".")
+    ordinary=rf"(?:[0-9]+(?:{decimal}[0-9]*)?|{decimal}[0-9]+)"
+    grouped=rf"[0-9]{{1,3}}(?:{thousands}[0-9]{{3}})+(?:{decimal}[0-9]*)?"
+    mantissa=rf"(?:{ordinary}|{grouped})" if grouping else ordinary
+    return rf"[+-]?{mantissa}(?:[eE][+-]?[0-9]+)?"
+
+def parse_numeric_column(old, decimal_mark=".", grouping=False):
+    """Only remove group marks after the complete numeric token matches the chosen format."""
+    if pd.api.types.is_numeric_dtype(old) and not pd.api.types.is_bool_dtype(old):
+        return old.copy()
+    s=old.astype("string").str.strip()
+    valid=s.str.fullmatch(numeric_pattern(decimal_mark,grouping),na=False)
+    # Numeric-looking punctuation in another locale must never become missing or be blindly stripped.
+    looks_numeric=s.str.fullmatch(r"[+-]?(?=[0-9.,]*[0-9])[0-9.,]+(?:[eE][+-]?[0-9]+)?",na=False)
+    punctuated=s.str.contains(r"[.,]",regex=True,na=False)
+    mismatch=looks_numeric & punctuated & ~valid
+    if mismatch.any():
+        examples=", ".join(repr(x) for x in s[mismatch].drop_duplicates().head(3).tolist())
+        raise ValueError(f"{old.name}: {int(mismatch.sum())} numeric-looking value(s) do not match the selected format ({examples}). Choose the correct decimal/grouping format or resolve mixed formats in the source. No changes applied.")
+    special=s.str.lower().isin(["inf","+inf","-inf","infinity","+infinity","-infinity"])
+    # Preserve legitimate infinities for the existing infinity-handling option; other text is missing.
+    normalized=s.where(valid | special)
+    if grouping:
+        normalized=normalized.str.replace("," if decimal_mark=="." else ".","",regex=False)
+    if decimal_mark==",":
+        normalized=normalized.str.replace(",",".",regex=False)
+    return pd.to_numeric(normalized,errors="coerce")
+
+def clean_preview(df, numeric_cols, strip_commas, blank_to_missing, inf_to_missing, missing_cols, missing_action, drop_duplicates, *, decimal_mark="."):
     out=df.copy(deep=True)
     events=[]
     if drop_duplicates:
@@ -41,13 +81,12 @@ def clean_preview(df, numeric_cols, strip_commas, blank_to_missing, inf_to_missi
                 events.append(f"{col}: {count} blank cell(s) marked missing.")
     for col in numeric_cols:
         old=out[col]
-        s=old.astype("string").str.strip()
-        if strip_commas:
-            s=s.str.replace(",","",regex=False)
-        converted=pd.to_numeric(s,errors="coerce").replace([np.inf,-np.inf],np.nan) if inf_to_missing else pd.to_numeric(s,errors="coerce")
+        converted=parse_numeric_column(old,decimal_mark,grouping=strip_commas)
+        if inf_to_missing:converted=converted.replace([np.inf,-np.inf],np.nan)
         invalid=int((old.notna() & converted.isna()).sum())
         out[col]=converted
-        events.append(f"{col}: converted to numeric; {invalid} nonmissing cell(s) became missing.")
+        group_note=("; thousands mark "+("," if decimal_mark=="." else ".")) if strip_commas else "; no grouping"
+        events.append(f"{col}: converted to numeric (decimal mark {decimal_mark}{group_note}); {invalid} nonmissing cell(s) became missing.")
     if inf_to_missing:
         for col in out.select_dtypes(include="number").columns:
             old=out[col]
@@ -119,7 +158,9 @@ def show_cleaning(df):
     rev=st.session_state.get("statify_data_revision",0)
     with st.form(f"cleaning_{rev}"):
         convert=st.multiselect("Convert selected columns to numeric",list(df.columns))
-        comma=st.checkbox("Remove commas as thousands separators in converted columns",help="Enable only if commas are grouping separators, not decimal marks.")
+        format_choice=st.selectbox("Number format for converted columns",list(NUMBER_FORMATS),help="Select the source format explicitly. For mixed formats, convert compatible columns separately. 1,200 can mean 1200 or 1.2.")
+        decimal_mark,comma=NUMBER_FORMATS[format_choice]
+        confirm_grouping=st.checkbox("I confirm the selected thousands-grouping format",help="Required when using a thousands separator. Check the examples and source data first.")
         blank=st.checkbox("Treat whitespace-only text as missing")
         inf=st.checkbox("Treat infinite numeric values as missing",value=True)
         cols=st.multiselect("Columns for missing-value handling",list(df.columns))
@@ -128,7 +169,10 @@ def show_cleaning(df):
         preview=st.form_submit_button("Preview changes",type="primary")
     if preview:
         try:
-            clean,log=clean_preview(df,convert,comma,blank,inf,cols,action,dup)
+            st.session_state.pop("statify_clean_preview",None)
+            if convert and comma and not confirm_grouping:
+                raise ValueError("Confirm the thousands-grouping format before converting selected columns.")
+            clean,log=clean_preview(df,convert,comma,blank,inf,cols,action,dup,decimal_mark=decimal_mark)
             st.session_state["statify_clean_preview"]=(rev,clean,log)
         except Exception as e:
             st.error(f"Unable to preview: {e}")
@@ -699,8 +743,11 @@ def text_numeric_columns(df, sample=5000):
         values = s.dropna().astype(str).head(sample)
         if values.empty:
             continue
-        parsed = pd.to_numeric(values.str.strip().str.replace(",", "", regex=False), errors="coerce")
-        if parsed.notna().sum() > 0 and parsed.notna().mean() >= TEXT_NUMERIC_MIN_SHARE:
+        values=values.str.strip()
+        matches=pd.Series(False,index=values.index)
+        for decimal_mark,grouping in NUMBER_FORMATS.values():
+            matches=matches | values.str.fullmatch(numeric_pattern(decimal_mark,grouping),na=False)
+        if matches.sum() > 0 and matches.mean() >= TEXT_NUMERIC_MIN_SHARE:
             found.append(str(col))
     return found
 
@@ -713,5 +760,5 @@ def numeric_notice(df):
         shown = ", ".join(cols[:10]) + (" …" if len(cols) > 10 else "")
         st.info(
             "Stored as text, so these columns are excluded from numeric analyses: "
-            f"{shown}. If they contain numbers, convert them in Data Cleaning."
+            f"{shown}. If they contain numbers, choose the correct decimal and thousands format in Data Cleaning; do not guess ambiguous separators."
         )
