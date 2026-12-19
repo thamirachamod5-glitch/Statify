@@ -263,7 +263,7 @@ def multiple_ols(df,response,predictors,alpha=.05):
     return {"metrics":metrics,"coefficients":coefficients,"anova":anova,"fitted":fitted,"residuals":res,"observed":y,"normality":normtext,"variance_p":variance_p,"condition":np.linalg.cond(a),"n":n}
 
 def result_table(stat_name,value,p,n,alpha,more=None):
-    info={"Statistic":stat_name,"Value":value,"p-value":fmt_p(p),"Valid observations":n,"Alpha":alpha,"Decision":"Reject H₀" if p<alpha else "Fail to reject H₀"}
+    info={"Statistic":stat_name,"Value":value,"p-value":fmt_p(p),"Valid observations":n,"Alpha":alpha,"Decision":("Not estimable" if not np.isfinite(p) else ("Reject H₀" if p<alpha else "Fail to reject H₀"))}
     if more:info.update(more)
     return pd.DataFrame({"Measure":list(info),"Result":[fmt(v) if isinstance(v,(float,np.floating)) else v for v in info.values()]})
 
@@ -414,6 +414,7 @@ def show_visualization(df):
     st.title("Visualization Studio")
     st.caption("Customize and export charts for presentations and reports.")
     if df is None or df.empty:st.info("Load a dataset first.");return
+    numeric_notice(df)
     columns=list(numeric(df).columns)
     types=["Category counts"]+ (["Histogram","Box plot","Q–Q plot"] if columns else []) + (["Scatter plot","Line plot","Correlation heatmap"] if len(columns)>1 else [])
     kind=st.selectbox("Chart type",types,index=1 if len(types)>1 else 0,key="visual_type")
@@ -581,6 +582,7 @@ def show_advanced(df,companion=False):
     st.title("Research Companion" if companion else "Advanced Statistics")
     st.caption("Choose a research objective, calculate results and review assumptions." if companion else "Multiple regression, additional hypothesis tests and assumption diagnostics.")
     if df is None or df.empty:st.info("Load a dataset in Data Studio first.");return
+    numeric_notice(df)
     if companion:
         a,b,c=st.columns(3);a.metric("Observations",len(df));b.metric("Missing cells",int(df.isna().sum().sum()));c.metric("Duplicates",int(df.duplicated().sum()))
         st.subheader("Research question")
@@ -641,3 +643,75 @@ def show_advanced(df,companion=False):
         if saved and saved[0]==signature:
             st.download_button("Download Research PDF",saved[1],"Statify_Research_Report.pdf","application/pdf")
         st.caption("For a full traditional dataset and analysis export, use Reports. Research Companion exports the selected method, quality summary, diagnostics and interpretation.")
+
+
+# ---- Shared helpers added in v1.0.2 (presentation and input-quality only) ----
+
+def format_p(value):
+    """Display a p-value: '< 0.0001' for very small values, four decimals otherwise."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "Unavailable"
+    if not np.isfinite(v):
+        return "Unavailable"
+    if v < 0.0001:
+        return "< 0.0001"
+    return f"{v:.4f}"
+
+
+def plotly_theme(fig):
+    """In dark appearance only, make chart text and gridlines match the app's dark palette.
+
+    Light appearance is left exactly as originally designed.
+    """
+    import streamlit as st
+    if not st.session_state.get("statify_dark", False):
+        return fig
+    text = "#edf9f6"
+    grid = "rgba(237,249,246,0.16)"
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color=text),
+        legend=dict(font=dict(color=text)),
+        title=dict(font=dict(color=text)),
+    )
+    for axis in (fig.update_xaxes, fig.update_yaxes):
+        axis(color=text, gridcolor=grid, zerolinecolor=grid, linecolor=grid,
+             tickfont=dict(color=text), title_font=dict(color=text))
+    return fig
+
+
+TEXT_NUMERIC_MIN_SHARE = 0.9
+
+
+def text_numeric_columns(df, sample=5000):
+    """Non-numeric columns whose values mostly parse as numbers (e.g. '1,200' stored as text)."""
+    found = []
+    if df is None or df.empty:
+        return found
+    for col in df.columns:
+        s = df[col]
+        if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+            continue
+        values = s.dropna().astype(str).head(sample)
+        if values.empty:
+            continue
+        parsed = pd.to_numeric(values.str.strip().str.replace(",", "", regex=False), errors="coerce")
+        if parsed.notna().sum() > 0 and parsed.notna().mean() >= TEXT_NUMERIC_MIN_SHARE:
+            found.append(str(col))
+    return found
+
+
+def numeric_notice(df):
+    """Explain which text-stored numeric columns the analyses leave out."""
+    import streamlit as st
+    cols = text_numeric_columns(df)
+    if cols:
+        shown = ", ".join(cols[:10]) + (" …" if len(cols) > 10 else "")
+        st.info(
+            "Stored as text, so these columns are excluded from numeric analyses: "
+            f"{shown}. If they contain numbers, convert them in Data Cleaning."
+        )

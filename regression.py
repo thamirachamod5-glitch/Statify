@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 import statsmodels.api as sm
 import plotly.express as px
+from research_tools import plotly_theme, numeric_notice
 
 
 def show_regression(df):
@@ -18,6 +19,7 @@ def show_regression(df):
 
     if len(numeric.columns) < 2:
         st.warning("At least two numeric variables are required.")
+        numeric_notice(df)
         return
 
     col1, col2 = st.columns(2)
@@ -26,7 +28,19 @@ def show_regression(df):
         x = st.selectbox("Independent Variable (X)", numeric.columns)
 
     with col2:
-        y = st.selectbox("Dependent Variable (Y)", numeric.columns, index=1)
+        # No preselected response: an arbitrary default was easy to misread as the intended model.
+        y = st.selectbox(
+            "Dependent Variable (Y)",
+            numeric.columns,
+            index=None,
+            placeholder="Choose the response variable"
+        )
+
+    numeric_notice(df)
+
+    if y is None:
+        st.info("Select a dependent variable to fit the model.")
+        return
 
     if x == y:
         st.warning("Please select different variables.")
@@ -82,7 +96,7 @@ def show_regression(df):
         line=dict(color="#0D9488")
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(plotly_theme(fig), use_container_width=True)
 
     # Coefficient table
     st.subheader("Regression Coefficients")

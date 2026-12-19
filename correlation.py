@@ -2,6 +2,7 @@ import streamlit as st
 import numpy as np
 import plotly.express as px
 from scipy.stats import pearsonr, spearmanr
+from research_tools import plotly_theme, numeric_notice
 
 
 def show_correlation(df):
@@ -18,6 +19,7 @@ def show_correlation(df):
 
     if len(numeric.columns) < 2:
         st.warning("At least two numeric variables are required.")
+        numeric_notice(df)
         return
 
     method = st.selectbox(
@@ -37,7 +39,8 @@ def show_correlation(df):
         zmax=1
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(plotly_theme(fig), use_container_width=True)
+    numeric_notice(df)
 
     st.subheader("Variable Analysis")
 
@@ -77,6 +80,6 @@ def show_correlation(df):
         color_discrete_sequence=["#059669"]
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(plotly_theme(fig), use_container_width=True)
 
     st.caption("Correlation does not imply causation.")

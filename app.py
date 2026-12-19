@@ -3,6 +3,8 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 from pathlib import Path
+import csv, io, time
+import streamlit.components.v1 as components
 from styles import apply_styles
 from descriptive import show_descriptive
 from correlation import show_correlation
@@ -141,7 +143,46 @@ html body [data-testid="stExpander"] summary *,html body .katex {color:#eefbf5!i
 </style>
 """,unsafe_allow_html=True)
 
-def navigate(destination):st.session_state.page=destination
+SEPARATORS={"Auto-detect":None,"Comma (,)":",","Semicolon (;)":";","Tab":"\t"}
+
+def sniff_separator(text):
+    """Guess the delimiter from the first lines; fall back to a comma."""
+    sample="\n".join(text.splitlines()[:25])
+    try:
+        return csv.Sniffer().sniff(sample,delimiters=",;\t").delimiter
+    except csv.Error:
+        return ","
+
+def read_csv_upload(uploaded,header="infer",nrows=None,separator=None):
+    """Read an uploaded CSV with encoding fallback (UTF-8, then Windows cp1252, then Latin-1)."""
+    uploaded.seek(0)
+    raw=uploaded.read()
+    text,encoding=None,None
+    for candidate in ("utf-8-sig","cp1252","latin-1"):
+        try:
+            text=raw.decode(candidate);encoding=candidate;break
+        except UnicodeDecodeError:
+            continue
+    sep=separator or sniff_separator(text)
+    frame=pd.read_csv(io.StringIO(text),header=header,sep=sep,nrows=nrows)
+    return frame,encoding,sep
+
+# Collapses the sidebar after a page is chosen on narrow screens so results are not covered.
+COLLAPSE_SIDEBAR_JS="""<script>
+(function(){
+  try{
+    var d=window.parent.document;
+    if(window.parent.innerWidth>640) return;
+    var sb=d.querySelector('[data-testid="stSidebar"]');
+    var btn=d.querySelector('[data-testid="stSidebarCollapseButton"] button');
+    if(sb && btn && sb.getBoundingClientRect().width>100) btn.click();
+  }catch(e){}
+})();
+</script><!-- %s -->"""
+
+def navigate(destination):
+    st.session_state.page=destination
+    st.session_state["_collapse_sidebar"]=True
 
 def set_data(df):
     df=df.copy()
@@ -193,6 +234,8 @@ with st.sidebar:
 
 page=st.session_state.page
 df=st.session_state.dataset
+if st.session_state.pop("_collapse_sidebar",False):
+    components.html(COLLAPSE_SIDEBAR_JS%time.time(),height=0)
 if page=="Overview":
     st.title("Your Workspace")
     st.caption("Explore. Analyze. Understand.")
@@ -259,18 +302,25 @@ elif page=="Data Studio":
                 uploaded.seek(0)
                 with pd.ExcelFile(uploaded) as book: sheets=book.sheet_names
                 sheet=st.selectbox("Excel worksheet",sheets)
+            if not excel:
+                sep_choice=st.selectbox("Field separator",list(SEPARATORS),help="Auto-detect works for most files. Choose Semicolon for files exported from European-locale spreadsheets.")
+            separator=SEPARATORS[sep_choice] if not excel else None
             with st.expander("Inspect first 6 rows before choosing header"):
                 try:
                     uploaded.seek(0)
-                    raw=pd.read_excel(uploaded,sheet_name=sheet,header=None,nrows=6) if excel else pd.read_csv(uploaded,header=None,nrows=6)
+                    raw=pd.read_excel(uploaded,sheet_name=sheet,header=None,nrows=6) if excel else read_csv_upload(uploaded,header=None,nrows=6,separator=separator)[0]
                     st.dataframe(raw.astype(str),use_container_width=True)
                 except Exception:
                     st.caption("Raw preview could not be parsed. Choose the header row and try loading the file directly.")
             if st.button("Load Dataset",type="primary"):
                 uploaded.seek(0)
-                new=pd.read_excel(uploaded,sheet_name=sheet,header=int(header)-1) if excel else pd.read_csv(uploaded,header=int(header)-1)
+                if excel:
+                    new=pd.read_excel(uploaded,sheet_name=sheet,header=int(header)-1)
+                else:
+                    new,encoding_used,separator_used=read_csv_upload(uploaded,header=int(header)-1,separator=separator)
                 if new.empty:st.warning("No data rows found. Check the sheet and header row.")
                 else:set_data(new);st.success("Dataset loaded successfully.");df=st.session_state.dataset
+                if not excel:st.caption(f"Read as {encoding_used} text.")
         except Exception as e:st.error(f"Unable to load dataset: {e}")
     example=st.selectbox("Sample dataset",samples,key="studio_sample")
     if st.button("Try Sample Dataset"):
